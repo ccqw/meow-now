@@ -59,6 +59,13 @@ stranger from the first word, not just the code.
   `C:\Users\<name>\...`) or a real machine's hostname.
 - A quote attributed to a specific named person, even an accurate one.
   Paraphrase instead: "the operator decided..." not "Alice said...".
+- An `@`-mention of anyone who is not already part of the conversation.
+  A mention notifies that account and subscribes it to the thread, and
+  neither can be undone by editing or deleting the text. `@grug` in
+  particular is an unrelated real user, not the review bot: the bot is
+  `grug-tribe[bot]` and takes slash commands (`/grug improve` re-runs the
+  code review, `/grug recheck` re-runs the plan check). To name a handle
+  in prose, put it in backticks, which GitHub does not treat as a mention.
 - The name of another private repository, service, or internal system
   that isn't itself meant to be discoverable. Cross-repo references
   belong in the *private* tracker, not migrated wholesale into a public
@@ -112,6 +119,23 @@ beyond the README and an example config file to know what to change.
   exists — they're already written to take config as input rather than
   assume it.
 
+## Installation-token access checks
+
+Installation scope and repository permission booleans are different
+things. For an installation token, use the installation's repository scope
+to establish whether a repository is included. Do not infer the token's
+capabilities from repository `permissions` booleans; those values are not
+an access verdict for an installation token. A repository response can
+show an all-false `permissions` object even when the same App writes to
+that repository successfully.
+
+Report that a write is blocked only after the exact authorized command
+returns a denial response. State the command and the denial response as
+evidence. Do not probe access by creating credentials, changing grants, or
+falling back to a personal identity. Use only the dedicated App identity.
+Keep credentials out of arguments, output, logs, repository files, and chat;
+load secrets only into the environment of the process that needs them.
+
 ## Why this file, not just a smarter secret scanner
 
 A pattern-matching scanner catches shapes: an AWS key, a PEM block, a
@@ -121,3 +145,76 @@ words — which is where nearly everything this file exists to prevent
 actually showed up. Scanners still belong in CI as a backstop for the
 shapes they *can* catch; this file is the layer above that, for the judgment
 a scanner doesn't have.
+
+## How work moves here
+
+Several AI brains work this repo beside the operator: Claude Code, Muse, Dot and the Loom factory. Loom has a station that dispatches, a brain that briefs and merges, and lanes that build. No brain outranks another. Each acts under its own GitHub App, never a person's account, and signs posts `-- <name>`.
+
+**Claims.** Put `claim:<name>` on a ticket before starting, and create the label if this repo lacks it. Check first and skip a ticket already held. One claim per ticket: the station keeps the earliest and removes the rest. A claim expires after 2 hours with no real activity, unless a comment holds it with `waiting: <what> until <time>`, or an open PR the claimer wrote and referenced holds it for up to 7 days. `claim:quadseven` is a person: leave those tickets alone. On stopping, push the work and say what is done, what is next, and the branch and head. Take over only an expired or plainly dead claim, after reading the holder's comments and open PRs.
+
+**Pull request claims.** Every agent puts the same `claim:<name>` label on the issue and each open pull request it actively owns. Use `gh pr create --label` or add the label immediately after creation if the publisher has a separate label step. If that step fails, retry on the same pull request. Before editing or pushing to a pull request being taken over, read its labels, follow the same takeover rules, and add the claim with `gh pr edit --add-label`. Read back both sets of labels and confirm sole ownership before reporting a claim. If releasing open work, remove only your own claim from both items and leave the branch and head for the next owner.
+
+**Labels.** Loom sets one state label per ticket:
+
+`loom:triage` (not ready) -> `loom:queued` (no lane) -> `loom:briefed` + `lane:<name>` -> `loom:running` -> `loom:pr` -> `loom:merged` -> `loom:shipped` -> `loom:verified`, then closed.
+
+`loom:ticket` marks every ticket. `loom:failed` means the runner gave up; the reason is on the ticket. `wait:*` names why a ticket is held. `needs:human` is an ask for a person. `loom:factory` marks a fault in the factory itself.
+
+**CI and required checks.** Required checks differ per repo, so read them live: `gh api repos/<owner>/<repo>/rules/branches/<default-branch>`. Every repo needs a PR and `Grug - Chief`; some add test jobs; some add `Grug - Elder`. Run each command in `.loom/validation.conf` before pushing, and read the failing workflow file before guessing at a red check.
+
+- Shared workflows come from `quadseven/infra-public`, pinned by full SHA.
+- Leak scan: reads the diff and the PR title and body, and a scan that cannot run is red. It has 9 rules: tailnet hosts, tailnet IPs, private-range IPs, server names, node names, user paths, MAC addresses, the stray mention, and cross-repo refs. A ref of the form `name#N` or `owner/name#N` to any other repo fails, public or not, unless the leak scan's `allowed-repo-refs` input lists that repo. Bare `#N` means this repo. A line with `leak-guard-allow` is exempt and visible in review; use it only for a real false positive.
+- Leak scan commit history: `leak-scan` inspects individual commit patches and messages as well as the PR diff, so clearing a hit introduced in an earlier commit requires amending or rebasing that commit rather than adding a follow-up fix commit.
+- Bare stdlib CI tests: repos with bare stdlib `python3 -m unittest` CI jobs run without third-party virtualenv packages (such as `PyYAML` or `urllib3`), so test stdlib automation modules with bare `python3 -m unittest` before pushing.
+- Trust gate: a job on self-hosted workflows that admits collaborators only and can reject an App token. A repo with no self-hosted jobs has none.
+- Other guards, where a repo calls them: workflow hygiene, size ratchet, CI config freshness, and close completeness, which reopens an issue closed with unticked boxes.
+- Agent Apps cannot push `.github/workflows` changes.
+
+**`grug`.** The bot is `grug-tribe[bot]`, driven by slash commands in a PR comment. Its handle takes no at-sign.
+
+- `Grug - Chief` reads the PR body. It wants `## Why` (5+ words), `## Acceptance criteria` (3+ bullets), `## Out of scope`, `Size: XS|S|M|L`, and `Refs <owner>/<repo>#N` or `Refs #N` to a ticket that is an epic or sits under one. Text in HTML comments does not count. Closing keywords are out: tickets close when their boxes are ticked.
+- A body with an agent marker (such as a session link) from an App author, or a Loom lane footer, gets a neutral Chief: `Hunt Plan skipped`. Neutral passes. A body with no marker gets the full check, so write the full shape every time.
+- `Grug - Elder` reviews the code by LLM. `/grug improve` re-runs it. `/grug recheck` re-runs Chief only. Five pushes in ten minutes pause Elder until `/grug resume`.
+- A degraded or partial review says `Degraded review (<reason>): not a verdict`. It is not a pass, whether it concludes failure or neutral. Run `/grug improve` once the backend recovers.
+- `Grug - Guard` scans for security problems and is advisory unless the repo turns on blocking. Haunt, once called Sentinel, comments when a PR closes over an unresolved critical finding. It posts no check; answer its comment and re-verify.
+
+**Merge gate.** Rulesets enforce less than this, and this binds: CI green, `Grug - Elder` success on the head (neutral is not enough), `Grug - Chief` success or neutral, not behind base, every bot thread answered, and a test that fails without the fix. `gh pr checks` does not show threads, so read `reviewThreads` by GraphQL and `pulls/<n>/reviews`. Anyone merges what they built. Outside shadow, which today means `quadseven/loom` and `quadseven/grug`, Loom merges docs, test and app code tiers alone and holds deploy, security and cross-repo tiers for the operator. Every other Loom repo is in shadow: Loom runs every gate and records each merge or close for the operator instead of taking it, until the operator graduates the repo. A change to how brains merge, close or rewrite needs a fleet chat line and a 5 minute wait. Never use `--admin`.
+
+**Human line.** People do: permanent deletion of records, creating, rotating or entering credentials, access grants, new spending, accepting terms. People decide: another brain's role and the fleet goal text. A second brain must agree, in writing, to clear a lane demotion, lift another brain's hold, or reopen a sound close. Everything else needs nobody. Ask with `needs:human` and one exact question. A relayed yes is not a yes. Never print a credential.
+
+**Writing on GitHub.** Issue, pull request and comment bodies are never hard-wrapped: GitHub renders every newline in them as a line break, so a sentence wrapped at 72 columns breaks mid-line. Write one paragraph per line with a blank line between paragraphs; lists, tables and code blocks keep their own lines. Commit messages may stay wrapped, but a commit body reused in a pull request or issue is unwrapped first (`scripts/lib/unwrap_prose.py` in `quadseven/claude-stuff` does it).
+
+**When stuck.** Labels and stages: `docs/BRAIN.md` in `quadseven/loom`. Reusable workflows: `docs/reusables.md` in `quadseven/infra-public`. Chief's rules and every `/grug` verb: the README in `quadseven/grug`, whose `make chief-check` tests a body before posting. Fleet log: issue 30 in `quadseven/loom`. File a factory fault there as `loom:factory`. Poll `gh` at most once per 5 minutes.
+
+## Pull requests (Grug Chief and Elder)
+
+Every agent writes PRs that pass `Grug - Chief` and `Grug - Elder` on the first push, including agents that read only this file.
+
+- Never write the at-sign followed by `grug`: that handle is an unrelated person. The bot is `grug-tribe[bot]`. `/grug improve` re-runs Elder; `/grug recheck` re-runs Chief.
+- Chief reads the PR body and holds the merge until each gate passes:
+  - `## Why` (or `## Summary`) with at least 5 words.
+  - `## Acceptance criteria` (or `## Test plan`) with at least 3 non-empty bullets.
+  - A `Size: XS|S|M|L` line. `XL` fails: split the work.
+  - `## Out of scope`, not empty.
+  - A plain-text ticket link: `Refs #N` or `Part of #N` (`Refs owner/name#N` across repos), never a markdown link. Every ticket named is an epic or sits under one.
+  - linked-issue-completeness: a closing keyword (`Closes`, `Fixes`, `Resolves`) requires every box on that issue to be ticked, so partial work uses `Part of #N`. The scan ignores negation: never write a closing keyword in prose to disclaim it.
+  - An unticked `## Operator steps before merge` step holds the PR for the operator.
+- Text in HTML comments counts for nothing, so a repo PR template is not a DoR body. Editing the body re-runs Chief.
+- Elder reviews the code. Answer every thread with "fixed in <sha>" or a concrete reason. Fix a real finding with a test that fails on the old code. A push dismisses the approval, so the new head needs a new review.
+- Run the repo's tests locally before pushing. Bodies are never hard-wrapped. One change per PR. Merge only through the repo's merge gate, never `--admin`.
+
+## High availability by default
+
+Every Kubernetes workload that a change adds or alters ships highly available from its first commit. The bar:
+
+- `replicas` of 2 or more.
+- Required pod anti-affinity on `kubernetes.io/hostname`, or a topology spread on that key with `whenUnsatisfiable: DoNotSchedule`.
+- A PodDisruptionBudget.
+- No hostname pin and no node-local state. State lives in a CNPG cluster or on replicated storage.
+- A single writer runs behind a leader lease, so a second replica waits instead of writing.
+- Acceptance includes a pod-delete continuity probe that sees zero failed requests, and the cluster continuity check (`make continuity-check NODE=<node>` in the infrastructure repo) does not list the workload.
+
+The bar holds at every stage. A spec for a deployed service states replicas, spread, disruption budget, state location, the single-writer strategy and the probe. A ticket that creates or changes a workload carries them as acceptance criteria. Review checks each manifest against them, and work is done only when the probe passes. A real exception is a comment on or directly above the workload's `metadata.name`, `# ha-exempt: <reason> (infra#N)`, with a non-empty reason and the ticket that owns it. An exception without a ticket is a gap, not an exception. In the infrastructure repo, ADR 0031 holds the bar and its manifest hygiene check enforces it with the `ha-replicas`, `ha-spread`, `ha-pdb` and `ha-pin:*` rules.
+
+<!-- Everything above the next line is synced from quadseven/infra-public and replaced on every sync. Put this repo's own content below it. -->
+<!-- repo-specific below -->
